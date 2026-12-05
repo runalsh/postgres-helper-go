@@ -1,0 +1,150 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  MODULE: github.com/runalsh/postgres-helper-go
+  BINARY_NAME: postgres-helper
+
+jobs:
+  # ============================================================================
+  # 1. Unit + integration tests gate the release
+  # ============================================================================
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache-dependency-path: go.sum
+
+      - name: Run unit tests
+        run: go test -race ./...
+
+      - name: Run integration tests
+        run: go test -v -tags=integration -count=1 ./tests/integration/...
+
+  # ============================================================================
+  # 2. Cross-platform static build + archives
+  # ============================================================================
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: "386"
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: "386"
+          - goos: windows
+            goarch: arm64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache-dependency-path: go.sum
+
+      - name: Build and archive
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          BASE="${BINARY_NAME}_${VERSION}_${GOOS}_${GOARCH}"
+          mkdir -p dist
+          if [[ "$GOOS" == "windows" ]]; then
+            go build -trimpath \
+              -ldflags "-s -w -X ${MODULE}/cmd.Version=${VERSION}" \
+              -o "dist/${BASE}.exe" .
+            (cd dist && zip -q "${BASE}.zip" "${BASE}.exe" && rm -f "${BASE}.exe")
+          else
+            go build -trimpath \
+              -ldflags "-s -w -X ${MODULE}/cmd.Version=${VERSION}" \
+              -o "dist/${BASE}" .
+            tar -C dist -czf "dist/${BASE}.tar.gz" "${BASE}"
+            rm -f "dist/${BASE}"
+          fi
+          ls -lh dist
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.BINARY_NAME }}_${{ matrix.goos }}_${{ matrix.goarch }}
+          path: dist/*
+          retention-days: 7
+
+  # ============================================================================
+  # 3. Publish GitHub Release with all archives + checksums
+  # ============================================================================
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: release-artifacts
+          pattern: ${{ env.BINARY_NAME }}_*
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd release-artifacts
+          sha256sum * > checksums.txt
+          echo "=== Release artifacts ==="
+          ls -lh
+          echo "=== Checksums ==="
+          cat checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release-artifacts/*
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
