@@ -33,6 +33,7 @@ type Config struct {
 	User           string
 	Password       string
 	SSLMode        SSLMode
+	SSLRootCert    string
 	ConnectTimeout time.Duration
 	QueryTimeout   time.Duration
 }
@@ -91,6 +92,9 @@ func (c Config) BuildConnString() (string, error) {
 
 	q := url.Values{}
 	q.Set("sslmode", pgxSSLMode)
+	if strings.TrimSpace(c.SSLRootCert) != "" {
+		q.Set("sslrootcert", c.SSLRootCert)
+	}
 	if c.ConnectTimeout > 0 {
 		secs := int(c.ConnectTimeout.Seconds())
 		if secs < 1 {

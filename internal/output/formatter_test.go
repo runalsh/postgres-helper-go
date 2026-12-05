@@ -99,3 +99,14 @@ func TestWriteResult_CSV(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "col1,col2\n\"a,b\",123\n", buf.String())
 }
+
+func TestWriteResult_Errors(t *testing.T) {
+	var buf bytes.Buffer
+	err := WriteResult(&buf, nil, FormatTable)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "nil query result")
+
+	err = WriteResult(&buf, &db.QueryResult{}, Format("xml"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unsupported format")
+}

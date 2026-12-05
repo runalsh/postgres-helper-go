@@ -26,10 +26,12 @@ var Version = "dev"
 type cliOptions struct {
 	host           string
 	port           int
+	portErr        error
 	database       string
 	user           string
 	password       string
 	sslMode        string
+	sslRootCert    string
 	query          string
 	file           string
 	format         string
@@ -40,13 +42,16 @@ type cliOptions struct {
 
 // NewRootCmd creates the root cobra command for postgres-helper.
 func NewRootCmd() *cobra.Command {
+	port, portErr := envIntOrDefault("PGPORT", 5432)
 	opts := cliOptions{
 		host:           envOrDefault("PGHOST", "localhost"),
-		port:           envIntOrDefault("PGPORT", 5432),
+		port:           port,
+		portErr:        portErr,
 		database:       os.Getenv("PGDATABASE"),
 		user:           os.Getenv("PGUSER"),
 		password:       os.Getenv("PGPASSWORD"),
 		sslMode:        envOrDefault("PGSSLMODE", string(db.SSLRequireNoVerify)),
+		sslRootCert:    os.Getenv("PGSSLROOTCERT"),
 		format:         "table",
 		connectTimeout: 10 * time.Second,
 		queryTimeout:   30 * time.Second,
@@ -69,6 +74,7 @@ func NewRootCmd() *cobra.Command {
 	flags.StringVarP(&opts.user, "user", "U", opts.user, "Username (env: PGUSER)")
 	flags.StringVarP(&opts.password, "password", "W", opts.password, "Password (env: PGPASSWORD)")
 	flags.StringVar(&opts.sslMode, "sslmode", opts.sslMode, "SSL mode: disable, allow, prefer, require, require-no-verify, verify-ca, verify-full")
+	flags.StringVar(&opts.sslRootCert, "sslrootcert", opts.sslRootCert, "Path to SSL root CA certificate PEM file (env: PGSSLROOTCERT)")
 	flags.StringVarP(&opts.query, "query", "c", "", "SQL command to execute")
 	flags.StringVarP(&opts.file, "file", "f", "", "Path to SQL file to execute")
 	flags.StringVar(&opts.format, "format", opts.format, "Output format: table, json, csv")
@@ -76,12 +82,18 @@ func NewRootCmd() *cobra.Command {
 	flags.DurationVar(&opts.queryTimeout, "query-timeout", opts.queryTimeout, "Query execution timeout")
 	flags.BoolVarP(&opts.interactive, "interactive", "i", false, "Start interactive SQL shell (REPL)")
 
+	rootCmd.MarkFlagsMutuallyExclusive("query", "file", "interactive")
+
 	return rootCmd
 }
 
 func run(ctx context.Context, opts cliOptions, in io.Reader, out io.Writer, errOut io.Writer) error {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	if opts.portErr != nil {
+		return opts.portErr
 	}
 
 	outFmt, err := output.ParseFormat(opts.format)
@@ -124,6 +136,7 @@ func run(ctx context.Context, opts cliOptions, in io.Reader, out io.Writer, errO
 		User:           opts.user,
 		Password:       opts.password,
 		SSLMode:        db.SSLMode(opts.sslMode),
+		SSLRootCert:    opts.sslRootCert,
 		ConnectTimeout: opts.connectTimeout,
 		QueryTimeout:   opts.queryTimeout,
 	}
@@ -221,7 +234,7 @@ func runREPL(ctx context.Context, client *db.Client, timeout time.Duration, fmtT
 			buf.WriteString(line)
 		}
 
-		if strings.HasSuffix(strings.TrimSpace(buf.String()), ";") || (errors.Is(err, io.EOF) && strings.TrimSpace(buf.String()) != "") {
+		if sqlsplit.IsComplete(buf.String()) || (errors.Is(err, io.EOF) && strings.TrimSpace(buf.String()) != "") {
 			query := buf.String()
 			buf.Reset()
 			if execErr := executeSingle(ctx, client, query, timeout, fmtType, out); execErr != nil {
@@ -242,13 +255,15 @@ func envOrDefault(key, def string) string {
 	return def
 }
 
-func envIntOrDefault(key string, def int) int {
+func envIntOrDefault(key string, def int) (int, error) {
 	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-			return n
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil {
+			return 0, fmt.Errorf("invalid %s %q: must be an integer", key, v)
 		}
+		return n, nil
 	}
-	return def
+	return def, nil
 }
 
 func isTerminal(r io.Reader) bool {

@@ -2,6 +2,7 @@ package sqlsplit
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,6 +114,40 @@ SELECT count(*) FROM users;
 	assert.True(t, hasPrefix(got[0], "CREATE TABLE users"))
 	assert.True(t, hasPrefix(got[1], "INSERT INTO users"))
 	assert.True(t, hasPrefix(got[2], "SELECT count(*)"))
+}
+
+func TestSplit_DollarPositionalParamNotDollarQuote(t *testing.T) {
+	got := Split("SELECT $1 + $2; SELECT $1$ AS x;")
+	require.Len(t, got, 2)
+	assert.Equal(t, "SELECT $1 + $2", got[0])
+	assert.Equal(t, "SELECT $1$ AS x", got[1])
+}
+
+func TestSplit_EscapeStringLiterals(t *testing.T) {
+	got := Split(`SELECT E'it\'s; ok' AS a, e'back\\slash\';keep' AS b; SELECT 2;`)
+	require.Len(t, got, 2)
+	assert.Equal(t, `SELECT E'it\'s; ok' AS a, e'back\\slash\';keep' AS b`, got[0])
+	assert.Equal(t, "SELECT 2", got[1])
+}
+
+func TestSplit_ManyDollarsInsideDollarQuote(t *testing.T) {
+	manyDollars := strings.Repeat("$", 5000)
+	script := "SELECT $$" + manyDollars + ";still_inside$$; SELECT 2;"
+	got := Split(script)
+	require.Len(t, got, 2)
+	assert.Equal(t, "SELECT 2", got[1])
+}
+
+func TestIsComplete(t *testing.T) {
+	assert.False(t, IsComplete(""))
+	assert.False(t, IsComplete("SELECT 1"))
+	assert.False(t, IsComplete("SELECT 'a;\n"))
+	assert.False(t, IsComplete("SELECT E'a\\';\n"))
+	assert.False(t, IsComplete("CREATE FUNCTION f() RETURNS int AS $$\nBEGIN\n  RETURN 1;\n"))
+	assert.False(t, IsComplete("CREATE FUNCTION f() RETURNS int AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$"))
+	assert.True(t, IsComplete("SELECT 1;"))
+	assert.True(t, IsComplete("SELECT 'a;b'; -- comment\n"))
+	assert.True(t, IsComplete("CREATE FUNCTION f() RETURNS int AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;  \n"))
 }
 
 func hasPrefix(s, prefix string) bool {

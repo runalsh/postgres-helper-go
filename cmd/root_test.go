@@ -37,6 +37,7 @@ func TestNewRootCmd_EnvDefaults(t *testing.T) {
 	t.Setenv("PGUSER", "envuser")
 	t.Setenv("PGPASSWORD", "envpass")
 	t.Setenv("PGSSLMODE", "disable")
+	t.Setenv("PGSSLROOTCERT", "/tmp/ca.pem")
 
 	c := NewRootCmd()
 
@@ -46,6 +47,30 @@ func TestNewRootCmd_EnvDefaults(t *testing.T) {
 	assert.Equal(t, "envuser", c.Flags().Lookup("user").DefValue)
 	assert.Equal(t, "envpass", c.Flags().Lookup("password").DefValue)
 	assert.Equal(t, "disable", c.Flags().Lookup("sslmode").DefValue)
+	assert.Equal(t, "/tmp/ca.pem", c.Flags().Lookup("sslrootcert").DefValue)
+}
+
+func TestNewRootCmd_InvalidPGPORT(t *testing.T) {
+	t.Setenv("PGPORT", "notanumber")
+	t.Setenv("PGDATABASE", "db")
+	t.Setenv("PGUSER", "u")
+
+	c := NewRootCmd()
+	c.SetArgs([]string{"-c", "SELECT 1"})
+	err := c.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid PGPORT")
+}
+
+func TestNewRootCmd_MutuallyExclusiveSQLSourceFlags(t *testing.T) {
+	t.Setenv("PGDATABASE", "db")
+	t.Setenv("PGUSER", "u")
+
+	c := NewRootCmd()
+	c.SetArgs([]string{"-c", "SELECT 1", "-f", "script.sql"})
+	err := c.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "if any flags in the group [query file interactive] are set none of the others can be")
 }
 
 func TestRun_ValidationErrors(t *testing.T) {
@@ -115,4 +140,11 @@ func TestResolveSQLSource_FromFile(t *testing.T) {
 	data, err := os.ReadFile(p)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "SELECT 2")
+}
+
+func TestExecuteScript_CommentsOnlyFails(t *testing.T) {
+	var out, errOut bytes.Buffer
+	err := executeScript(context.Background(), nil, "-- only comment\n/* block */\n", 0, "table", &out, &errOut)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no executable statements")
 }

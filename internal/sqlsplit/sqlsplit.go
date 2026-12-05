@@ -1,30 +1,32 @@
 // Package sqlsplit splits a SQL script into individual statements so they can be
 // executed one by one. It understands the lexical constructs that may hide a
-// statement separator: single-quoted strings, escaped quotes (”), double-quoted
-// identifiers, dollar-quoted strings ($$...$$ / $tag$...$tag$), line comments
-// (-- ...) and block comments (/* ... */, including nested blocks).
+// statement separator: single-quoted strings, escaped quotes (”), C-style
+// escape strings (E'...\'), double-quoted identifiers, dollar-quoted strings
+// ($$...$$ / $tag$...$tag$), line comments (-- ...) and block comments
+// (/* ... */, including nested blocks).
 package sqlsplit
 
 import "strings"
+
+const (
+	stNormal = iota
+	stSingle
+	stEscapeSingle
+	stDouble
+	stLineComment
+	stBlockComment
+	stDollar
+)
 
 // Split returns the list of executable statements in sql.
 // Statements are trimmed; empty statements and standalone comments are dropped.
 // A trailing semicolon on the last statement is optional.
 func Split(sql string) []string {
-	const (
-		stNormal = iota
-		stSingle
-		stDouble
-		stLineComment
-		stBlockComment
-		stDollar
-	)
-
 	var (
 		stmts      []string
 		cur        strings.Builder
 		state      = stNormal
-		dollarTag  string
+		dollarTag  []rune
 		blockDepth int
 	)
 
@@ -35,6 +37,11 @@ func Split(sql string) []string {
 		switch state {
 		case stNormal:
 			switch {
+			case (c == 'E' || c == 'e') && i+1 < len(runes) && runes[i+1] == '\'' && (i == 0 || !isIdentChar(runes[i-1])):
+				state = stEscapeSingle
+				cur.WriteRune(c)
+				cur.WriteRune('\'')
+				i++
 			case c == '\'':
 				state = stSingle
 				cur.WriteRune(c)
@@ -51,7 +58,7 @@ func Split(sql string) []string {
 			case c == '$':
 				if tag, ok := readDollarTag(runes[i:]); ok {
 					dollarTag = tag
-					cur.WriteString(tag)
+					cur.WriteString(string(tag))
 					i += len(tag) - 1
 					state = stDollar
 				} else {
@@ -66,6 +73,22 @@ func Split(sql string) []string {
 
 		case stSingle:
 			cur.WriteRune(c)
+			if c == '\'' {
+				if i+1 < len(runes) && runes[i+1] == '\'' {
+					cur.WriteRune('\'')
+					i++
+					continue
+				}
+				state = stNormal
+			}
+
+		case stEscapeSingle:
+			cur.WriteRune(c)
+			if c == '\\' && i+1 < len(runes) {
+				cur.WriteRune(runes[i+1])
+				i++
+				continue
+			}
 			if c == '\'' {
 				if i+1 < len(runes) && runes[i+1] == '\'' {
 					cur.WriteRune('\'')
@@ -106,14 +129,11 @@ func Split(sql string) []string {
 			}
 
 		case stDollar:
-			if c == '$' {
-				rest := string(runes[i:])
-				if strings.HasPrefix(rest, dollarTag) {
-					cur.WriteString(dollarTag)
-					i += len(dollarTag) - 1
-					state = stNormal
-					continue
-				}
+			if c == '$' && matchRunes(runes[i:], dollarTag) {
+				cur.WriteString(string(dollarTag))
+				i += len(dollarTag) - 1
+				state = stNormal
+				continue
 			}
 			cur.WriteRune(c)
 		}
@@ -124,57 +144,162 @@ func Split(sql string) []string {
 	return stmts
 }
 
+// IsComplete reports whether sql ends with a top-level statement terminator ';'
+// outside of strings, comments, quoted identifiers, and dollar-quoted blocks.
+// Intended for interactive REPL multi-line input detection.
+func IsComplete(sql string) bool {
+	var (
+		state      = stNormal
+		dollarTag  []rune
+		blockDepth int
+		endedSemi  bool
+	)
+
+	runes := []rune(sql)
+	for i := 0; i < len(runes); i++ {
+		c := runes[i]
+
+		switch state {
+		case stNormal:
+			switch {
+			case (c == 'E' || c == 'e') && i+1 < len(runes) && runes[i+1] == '\'' && (i == 0 || !isIdentChar(runes[i-1])):
+				state = stEscapeSingle
+				endedSemi = false
+				i++
+			case c == '\'':
+				state = stSingle
+				endedSemi = false
+			case c == '"':
+				state = stDouble
+				endedSemi = false
+			case c == '-' && i+1 < len(runes) && runes[i+1] == '-':
+				state = stLineComment
+				i++
+			case c == '/' && i+1 < len(runes) && runes[i+1] == '*':
+				state = stBlockComment
+				blockDepth = 1
+				i++
+			case c == '$':
+				if tag, ok := readDollarTag(runes[i:]); ok {
+					dollarTag = tag
+					i += len(tag) - 1
+					state = stDollar
+				}
+				endedSemi = false
+			case c == ';':
+				endedSemi = true
+			case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+				// preserve endedSemi across trailing whitespace
+			default:
+				endedSemi = false
+			}
+
+		case stSingle:
+			if c == '\'' {
+				if i+1 < len(runes) && runes[i+1] == '\'' {
+					i++
+					continue
+				}
+				state = stNormal
+			}
+
+		case stEscapeSingle:
+			if c == '\\' && i+1 < len(runes) {
+				i++
+				continue
+			}
+			if c == '\'' {
+				if i+1 < len(runes) && runes[i+1] == '\'' {
+					i++
+					continue
+				}
+				state = stNormal
+			}
+
+		case stDouble:
+			if c == '"' {
+				if i+1 < len(runes) && runes[i+1] == '"' {
+					i++
+					continue
+				}
+				state = stNormal
+			}
+
+		case stLineComment:
+			if c == '\n' {
+				state = stNormal
+			}
+
+		case stBlockComment:
+			switch {
+			case c == '/' && i+1 < len(runes) && runes[i+1] == '*':
+				blockDepth++
+				i++
+			case c == '*' && i+1 < len(runes) && runes[i+1] == '/':
+				blockDepth--
+				i++
+				if blockDepth == 0 {
+					state = stNormal
+				}
+			}
+
+		case stDollar:
+			if c == '$' && matchRunes(runes[i:], dollarTag) {
+				i += len(dollarTag) - 1
+				state = stNormal
+			}
+		}
+	}
+
+	return state == stNormal && endedSemi
+}
+
 // readDollarTag reports whether runes starts with a valid dollar-quote tag
 // ($$ or $tag$) and returns the tag including both '$' characters.
-func readDollarTag(runes []rune) (string, bool) {
+// Per PostgreSQL syntax, a non-empty tag cannot start with a digit (so $1$ is not a tag).
+func readDollarTag(runes []rune) ([]rune, bool) {
 	if len(runes) == 0 || runes[0] != '$' {
-		return "", false
+		return nil, false
 	}
 	for i := 1; i < len(runes); i++ {
 		c := runes[i]
 		if c == '$' {
-			return string(runes[:i+1]), true
+			return runes[:i+1], true
+		}
+		if i == 1 && c >= '0' && c <= '9' {
+			return nil, false
 		}
 		if !isTagRune(c) {
-			return "", false
+			return nil, false
 		}
 	}
-	return "", false
+	return nil, false
+}
+
+func matchRunes(haystack, needle []rune) bool {
+	if len(haystack) < len(needle) {
+		return false
+	}
+	for i := range needle {
+		if haystack[i] != needle[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func isTagRune(c rune) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
 
+func isIdentChar(c rune) bool {
+	return isTagRune(c) || c == '$'
+}
+
 func appendStatement(stmts []string, raw string) []string {
 	s := strings.TrimSpace(raw)
-	if s == "" || isOnlyComments(s) {
+	if s == "" {
 		return stmts
 	}
 	return append(stmts, s)
-}
-
-// isOnlyComments reports whether s contains nothing but whitespace and comments.
-func isOnlyComments(s string) bool {
-	runes := []rune(s)
-	i := 0
-	for i < len(runes) {
-		switch {
-		case runes[i] == ' ' || runes[i] == '\t' || runes[i] == '\n' || runes[i] == '\r':
-			i++
-		case runes[i] == '-' && i+1 < len(runes) && runes[i+1] == '-':
-			for i < len(runes) && runes[i] != '\n' {
-				i++
-			}
-		case runes[i] == '/' && i+1 < len(runes) && runes[i+1] == '*':
-			i += 2
-			for i < len(runes) && !(runes[i] == '*' && i+1 < len(runes) && runes[i+1] == '/') {
-				i++
-			}
-			i += 2
-		default:
-			return false
-		}
-	}
-	return true
 }

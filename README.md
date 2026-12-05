@@ -112,6 +112,7 @@ The version comes from `git describe --tags --always --dirty`, otherwise `dev`.
 | `--user` | `-U` | `PGUSER` | — | Login (required) |
 | `--password` | `-W` | `PGPASSWORD` | — | Password |
 | `--sslmode` | | `PGSSLMODE` | `require-no-verify` | SSL mode (see below) |
+| `--sslrootcert` | | `PGSSLROOTCERT` | — | Path to SSL root CA certificate PEM file |
 | `--query` | `-c` | | — | SQL command to run |
 | `--file` | `-f` | | — | Path to a SQL file |
 | `--interactive` | `-i` | | `false` | Interactive REPL |
@@ -137,6 +138,7 @@ Compatible with the `psql`/`libpq` scheme (partially):
 | `PGUSER` | `--user` |
 | `PGPASSWORD` | `--password` |
 | `PGSSLMODE` | `--sslmode` |
+| `PGSSLROOTCERT` | `--sslrootcert` |
 
 ### How to set the environment variables
 

@@ -511,3 +511,125 @@ func TestIntegration_FlagOverridesEnv(t *testing.T) {
 	require.NoError(t, err, "output: %s", string(out))
 	assert.Contains(t, string(out), pgDB)
 }
+
+func TestIntegration_SQLFileStopsOnError(t *testing.T) {
+	c := startPostgresContainer(t, false)
+	bin := buildTestBinary(t)
+
+	sqlFile := filepath.Join(t.TempDir(), "partial_fail.sql")
+	script := `
+CREATE TABLE t_fail (id int);
+INSERT INTO t_fail VALUES (1);
+SELECT * FROM nonexistent_table_xyz;
+INSERT INTO t_fail VALUES (2);
+`
+	require.NoError(t, os.WriteFile(sqlFile, []byte(script), 0o600))
+
+	cmd := exec.Command(bin,
+		"-H", c.host,
+		"-p", fmt.Sprintf("%d", c.port),
+		"-d", pgDB,
+		"-U", pgUser,
+		"-W", pgPass,
+		"--sslmode", "disable",
+		"-f", sqlFile,
+	)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "expected failure at statement 3, got: %s", string(out))
+	assert.Contains(t, string(out), "statement 3 of 4 failed")
+
+	// Statements 1..2 committed, statement 4 must NOT have executed.
+	checkOut, err := exec.Command(bin,
+		"-H", c.host,
+		"-p", fmt.Sprintf("%d", c.port),
+		"-d", pgDB,
+		"-U", pgUser,
+		"-W", pgPass,
+		"--sslmode", "disable",
+		"--format", "json",
+		"-c", "SELECT count(*) AS cnt FROM t_fail;",
+	).CombinedOutput()
+	require.NoError(t, err, "check query failed: %s", string(checkOut))
+
+	var parsed struct {
+		Rows []map[string]any `json:"rows"`
+	}
+	require.NoError(t, json.Unmarshal(checkOut, &parsed))
+	require.Len(t, parsed.Rows, 1)
+	assert.Equal(t, float64(1), parsed.Rows[0]["cnt"])
+}
+
+func TestIntegration_SQLFileCommentsOnlyFails(t *testing.T) {
+	c := startPostgresContainer(t, false)
+	bin := buildTestBinary(t)
+
+	sqlFile := filepath.Join(t.TempDir(), "comments.sql")
+	require.NoError(t, os.WriteFile(sqlFile, []byte("-- comment only\n/* block */\n"), 0o600))
+
+	cmd := exec.Command(bin,
+		"-H", c.host,
+		"-p", fmt.Sprintf("%d", c.port),
+		"-d", pgDB,
+		"-U", pgUser,
+		"-W", pgPass,
+		"--sslmode", "disable",
+		"-f", sqlFile,
+	)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "expected no executable statements error, got: %s", string(out))
+	assert.Contains(t, string(out), "no executable statements")
+}
+
+func TestIntegration_QueryTimeout(t *testing.T) {
+	c := startPostgresContainer(t, false)
+	bin := buildTestBinary(t)
+
+	cmd := exec.Command(bin,
+		"-H", c.host,
+		"-p", fmt.Sprintf("%d", c.port),
+		"-d", pgDB,
+		"-U", pgUser,
+		"-W", pgPass,
+		"--sslmode", "disable",
+		"--query-timeout", "200ms",
+		"-c", "SELECT pg_sleep(5);",
+	)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "expected query timeout error, got: %s", string(out))
+	assert.Contains(t, strings.ToLower(string(out)), "deadline exceeded")
+}
+
+func TestIntegration_DefaultSSLRequireFailsAgainstNonSSLServer(t *testing.T) {
+	c := startPostgresContainer(t, false)
+	bin := buildTestBinary(t)
+
+	// No --sslmode flag: default is require-no-verify, which must fail if server has no TLS.
+	cmd := exec.Command(bin,
+		"-H", c.host,
+		"-p", fmt.Sprintf("%d", c.port),
+		"-d", pgDB,
+		"-U", pgUser,
+		"-W", pgPass,
+		"-c", "SELECT 1;",
+	)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "expected TLS failure against non-SSL server, got: %s", string(out))
+}
+
+func TestIntegration_NonExistentDatabaseFails(t *testing.T) {
+	c := startPostgresContainer(t, false)
+	bin := buildTestBinary(t)
+
+	cmd := exec.Command(bin,
+		"-H", c.host,
+		"-p", fmt.Sprintf("%d", c.port),
+		"-d", "nonexistent_db_404",
+		"-U", pgUser,
+		"-W", pgPass,
+		"--sslmode", "disable",
+		"-c", "SELECT 1;",
+	)
+	out, err := cmd.CombinedOutput()
+	require.Error(t, err, "expected nonexistent database error, got: %s", string(out))
+	assert.Contains(t, string(out), "does not exist")
+}

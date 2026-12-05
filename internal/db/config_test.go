@@ -1,6 +1,8 @@
 package db
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -114,4 +116,39 @@ func TestBuildPgxConfig_TLS(t *testing.T) {
 	pgxCfgDisabled, err := cfg.BuildPgxConfig()
 	require.NoError(t, err)
 	assert.Nil(t, pgxCfgDisabled.TLSConfig)
+}
+
+func TestBuildConnString_SSLRootCert(t *testing.T) {
+	cfg := Config{
+		Host:        "db.example.com",
+		Port:        5432,
+		Database:    "prod",
+		User:        "admin",
+		SSLMode:     SSLVerifyFull,
+		SSLRootCert: "/etc/ssl/certs/rds-ca.pem",
+	}
+
+	connStr, err := cfg.BuildConnString()
+	require.NoError(t, err)
+	assert.Contains(t, connStr, "sslmode=verify-full")
+	assert.Contains(t, connStr, "sslrootcert=%2Fetc%2Fssl%2Fcerts%2Frds-ca.pem")
+}
+
+func TestBuildPgxConfig_InvalidSSLRootCert(t *testing.T) {
+	cfg := Config{
+		Host:        "db.example.com",
+		Port:        5432,
+		Database:    "prod",
+		User:        "admin",
+		SSLMode:     SSLVerifyFull,
+		SSLRootCert: filepath.Join(t.TempDir(), "missing-ca.pem"),
+	}
+	_, err := cfg.BuildPgxConfig()
+	require.Error(t, err)
+
+	badPEM := filepath.Join(t.TempDir(), "bad-ca.pem")
+	require.NoError(t, os.WriteFile(badPEM, []byte("not-a-valid-pem"), 0o600))
+	cfg.SSLRootCert = badPEM
+	_, err = cfg.BuildPgxConfig()
+	require.Error(t, err)
 }
