@@ -115,6 +115,9 @@ jobs:
       - name: Show Docker version
         run: docker version
 
+      - name: Pull PostgreSQL test image
+        run: docker pull postgres:17-alpine
+
       - name: Run integration tests
         run: go test -v -tags=integration -count=1 ./tests/integration/...
 
@@ -179,8 +182,9 @@ jobs:
       - name: Verify the binary is static (linux only)
         if: matrix.goos == 'linux'
         run: |
-          file "dist/${BINARY_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}"
-          if ldd "dist/${BINARY_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}" 2>&1 | grep -q "not a dynamic executable"; then
+          BIN="dist/${BINARY_NAME}_${{ matrix.goos }}_${{ matrix.goarch }}"
+          file "$BIN"
+          if file "$BIN" | grep -q "statically linked"; then
             echo "Binary is statically linked."
           else
             echo "Expected a statically linked binary." >&2

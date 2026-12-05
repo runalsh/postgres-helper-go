@@ -85,7 +85,14 @@ func startPostgresContainer(t *testing.T, enableSSL bool) *pgContainer {
 		_ = exec.Command("docker", "rm", "-f", containerID).Run()
 	})
 
-	portOut, err := exec.Command("docker", "port", containerID, "5432/tcp").CombinedOutput()
+	var portOut []byte
+	for i := 0; i < 10; i++ {
+		portOut, err = exec.Command("docker", "port", containerID, "5432/tcp").CombinedOutput()
+		if err == nil && len(strings.TrimSpace(string(portOut))) > 0 {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 	require.NoError(t, err, "docker port failed: %s", string(portOut))
 
 	_, portStr, err := net.SplitHostPort(strings.TrimSpace(strings.Split(string(portOut), "\n")[0]))
