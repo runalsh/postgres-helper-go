@@ -150,6 +150,36 @@ func TestIsComplete(t *testing.T) {
 	assert.True(t, IsComplete("CREATE FUNCTION f() RETURNS int AS $$\nBEGIN\n  RETURN 1;\nEND;\n$$ LANGUAGE plpgsql;  \n"))
 }
 
+func TestSplitScript_CopyFromStdinAndMeta(t *testing.T) {
+	dump := `
+-- pg_dump header
+\restrict tok123
+SET statement_timeout = 0;
+
+CREATE TABLE public.users (id int, name text);
+
+COPY public.users (id, name) FROM stdin;
+1	alice
+2	bob;charlie
+\.
+
+\unrestrict tok123
+SELECT setval('users_id_seq', 2);
+`
+	stmts := SplitScript(dump)
+	require.Len(t, stmts, 6)
+	assert.Equal(t, `\restrict tok123`, stmts[0].SQL)
+	assert.Equal(t, "SET statement_timeout = 0", stmts[1].SQL)
+	assert.Equal(t, "CREATE TABLE public.users (id int, name text)", stmts[2].SQL)
+
+	assert.True(t, stmts[3].HasCopy)
+	assert.Equal(t, "COPY public.users (id, name) FROM stdin", stmts[3].SQL)
+	assert.Equal(t, "1\talice\n2\tbob;charlie\n", stmts[3].CopyData)
+
+	assert.Equal(t, `\unrestrict tok123`, stmts[4].SQL)
+	assert.Equal(t, "SELECT setval('users_id_seq', 2)", stmts[5].SQL)
+}
+
 func hasPrefix(s, prefix string) bool {
 	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
 }

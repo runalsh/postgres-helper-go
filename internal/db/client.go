@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -46,6 +47,38 @@ func Connect(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{conn: conn}, nil
 }
 
+// Conn returns the underlying pgx.Conn for advanced operations such as transactions and COPY.
+func (c *Client) Conn() *pgx.Conn {
+	if c == nil {
+		return nil
+	}
+	return c.conn
+}
+
+// CopyTo streams data from PostgreSQL using COPY ... TO STDOUT into w.
+func (c *Client) CopyTo(ctx context.Context, w io.Writer, copySQL string) (int64, error) {
+	if c == nil || c.conn == nil {
+		return 0, fmt.Errorf("connection is not initialized")
+	}
+	tag, err := c.conn.PgConn().CopyTo(ctx, w, copySQL)
+	if err != nil {
+		return 0, fmt.Errorf("copy to stdout: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// CopyFrom streams data from r into PostgreSQL using COPY ... FROM STDIN.
+func (c *Client) CopyFrom(ctx context.Context, r io.Reader, copySQL string) (int64, error) {
+	if c == nil || c.conn == nil {
+		return 0, fmt.Errorf("connection is not initialized")
+	}
+	tag, err := c.conn.PgConn().CopyFrom(ctx, r, copySQL)
+	if err != nil {
+		return 0, fmt.Errorf("copy from stdin: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // Close closes the underlying PostgreSQL connection.
 func (c *Client) Close(ctx context.Context) error {
 	if c == nil || c.conn == nil {
@@ -63,7 +96,7 @@ func (c *Client) Ping(ctx context.Context) error {
 }
 
 // Execute runs an arbitrary SQL query or command and returns structured results.
-func (c *Client) Execute(ctx context.Context, query string) (*QueryResult, error) {
+func (c *Client) Execute(ctx context.Context, query string, args ...any) (*QueryResult, error) {
 	if c == nil || c.conn == nil {
 		return nil, fmt.Errorf("connection is not initialized")
 	}
@@ -73,7 +106,7 @@ func (c *Client) Execute(ctx context.Context, query string) (*QueryResult, error
 	}
 
 	start := time.Now()
-	rows, err := c.conn.Query(ctx, trimmed)
+	rows, err := c.conn.Query(ctx, trimmed, args...)
 	if err != nil {
 		return nil, fmt.Errorf("execute query: %w", err)
 	}

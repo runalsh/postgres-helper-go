@@ -148,3 +148,38 @@ func TestExecuteScript_CommentsOnlyFails(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no executable statements")
 }
+
+func TestNewRootCmd_SubcommandsRegistered(t *testing.T) {
+	c := NewRootCmd()
+	for _, name := range []string{"isready", "inspect", "stat", "copy-out", "copy-in", "restore", "dump", "dumpall"} {
+		sub, _, err := c.Find([]string{name})
+		require.NoError(t, err)
+		require.NotNil(t, sub)
+		assert.Equal(t, name, sub.Name())
+	}
+}
+
+func TestBuildCopySQL(t *testing.T) {
+	qOut, err := buildCopyOutSQL("app.users", "csv", true, "active = true")
+	require.NoError(t, err)
+	assert.Equal(t, `COPY (SELECT * FROM "app"."users" WHERE active = true) TO STDOUT (FORMAT csv, HEADER true)`, qOut)
+
+	qIn, err := buildCopyInSQL("users", "tsv", false, "id, name")
+	require.NoError(t, err)
+	assert.Equal(t, `COPY "public"."users" ("id", "name") FROM STDIN (FORMAT csv, DELIMITER E'\t')`, qIn)
+
+	_, err = buildCopyOutSQL("users", "parquet", true, "")
+	require.Error(t, err)
+}
+
+func TestExitCode_IsReadyNoResponse(t *testing.T) {
+	t.Setenv("PGHOST", "127.0.0.1")
+	t.Setenv("PGPORT", "1")
+	t.Setenv("PGUSER", "u")
+
+	c := NewRootCmd()
+	c.SetArgs([]string{"isready", "--sslmode", "disable", "--connect-timeout", "500ms"})
+	err := c.Execute()
+	require.Error(t, err)
+	assert.Equal(t, 2, ExitCode(err))
+}

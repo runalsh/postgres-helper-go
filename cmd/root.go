@@ -67,22 +67,35 @@ func NewRootCmd() *cobra.Command {
 		},
 	}
 
+	pflags := rootCmd.PersistentFlags()
+	pflags.StringVarP(&opts.host, "host", "H", opts.host, "Remote PostgreSQL host or IP (env: PGHOST)")
+	pflags.IntVarP(&opts.port, "port", "p", opts.port, "Remote PostgreSQL port (env: PGPORT)")
+	pflags.StringVarP(&opts.database, "db", "d", opts.database, "Database name (env: PGDATABASE)")
+	pflags.StringVarP(&opts.user, "user", "U", opts.user, "Username (env: PGUSER)")
+	pflags.StringVarP(&opts.password, "password", "W", opts.password, "Password (env: PGPASSWORD)")
+	pflags.StringVar(&opts.sslMode, "sslmode", opts.sslMode, "SSL mode: disable, allow, prefer, require, require-no-verify, verify-ca, verify-full")
+	pflags.StringVar(&opts.sslRootCert, "sslrootcert", opts.sslRootCert, "Path to SSL root CA certificate PEM file (env: PGSSLROOTCERT)")
+	pflags.StringVar(&opts.format, "format", opts.format, "Output format: table, json, csv")
+	pflags.DurationVar(&opts.connectTimeout, "connect-timeout", opts.connectTimeout, "Connection timeout")
+	pflags.DurationVar(&opts.queryTimeout, "query-timeout", opts.queryTimeout, "Query execution timeout")
+
 	flags := rootCmd.Flags()
-	flags.StringVarP(&opts.host, "host", "H", opts.host, "Remote PostgreSQL host or IP (env: PGHOST)")
-	flags.IntVarP(&opts.port, "port", "p", opts.port, "Remote PostgreSQL port (env: PGPORT)")
-	flags.StringVarP(&opts.database, "db", "d", opts.database, "Database name (env: PGDATABASE)")
-	flags.StringVarP(&opts.user, "user", "U", opts.user, "Username (env: PGUSER)")
-	flags.StringVarP(&opts.password, "password", "W", opts.password, "Password (env: PGPASSWORD)")
-	flags.StringVar(&opts.sslMode, "sslmode", opts.sslMode, "SSL mode: disable, allow, prefer, require, require-no-verify, verify-ca, verify-full")
-	flags.StringVar(&opts.sslRootCert, "sslrootcert", opts.sslRootCert, "Path to SSL root CA certificate PEM file (env: PGSSLROOTCERT)")
 	flags.StringVarP(&opts.query, "query", "c", "", "SQL command to execute")
 	flags.StringVarP(&opts.file, "file", "f", "", "Path to SQL file to execute")
-	flags.StringVar(&opts.format, "format", opts.format, "Output format: table, json, csv")
-	flags.DurationVar(&opts.connectTimeout, "connect-timeout", opts.connectTimeout, "Connection timeout")
-	flags.DurationVar(&opts.queryTimeout, "query-timeout", opts.queryTimeout, "Query execution timeout")
 	flags.BoolVarP(&opts.interactive, "interactive", "i", false, "Start interactive SQL shell (REPL)")
 
 	rootCmd.MarkFlagsMutuallyExclusive("query", "file", "interactive")
+
+	rootCmd.AddCommand(
+		newIsReadyCmd(&opts),
+		newInspectCmd(&opts),
+		newStatCmd(&opts),
+		newCopyOutCmd(&opts),
+		newCopyInCmd(&opts),
+		newRestoreCmd(&opts),
+		newDumpCmd(&opts),
+		newDumpAllCmd(&opts),
+	)
 
 	return rootCmd
 }
@@ -205,9 +218,10 @@ func executeScript(ctx context.Context, client *db.Client, script string, timeou
 }
 
 func runREPL(ctx context.Context, client *db.Client, timeout time.Duration, fmtType output.Format, in io.Reader, out io.Writer, errOut io.Writer) error {
-	_, _ = fmt.Fprintln(out, "Connected to PostgreSQL. Enter SQL ending with ';' or type \\q / exit to quit.")
+	_, _ = fmt.Fprintln(out, "Connected to PostgreSQL. Enter SQL ending with ';' or type \\? for meta-commands, \\q / exit to quit.")
 	reader := bufio.NewReader(in)
 	var buf strings.Builder
+	showTiming := false
 
 	for {
 		if ctx.Err() != nil {
@@ -226,8 +240,17 @@ func runREPL(ctx context.Context, client *db.Client, timeout time.Duration, fmtT
 		}
 
 		trimmed := strings.TrimSpace(line)
-		if buf.Len() == 0 && (trimmed == "\\q" || strings.EqualFold(trimmed, "exit") || strings.EqualFold(trimmed, "quit")) {
-			return nil
+		if buf.Len() == 0 {
+			handled, quit := handleREPLMetaCommand(ctx, client, timeout, fmtType, trimmed, &showTiming, out, errOut)
+			if quit {
+				return nil
+			}
+			if handled {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				continue
+			}
 		}
 
 		if trimmed != "" {
@@ -237,8 +260,11 @@ func runREPL(ctx context.Context, client *db.Client, timeout time.Duration, fmtT
 		if sqlsplit.IsComplete(buf.String()) || (errors.Is(err, io.EOF) && strings.TrimSpace(buf.String()) != "") {
 			query := buf.String()
 			buf.Reset()
+			start := time.Now()
 			if execErr := executeSingle(ctx, client, query, timeout, fmtType, out); execErr != nil {
 				_, _ = fmt.Fprintf(errOut, "ERROR: %v\n", execErr)
+			} else if showTiming {
+				_, _ = fmt.Fprintf(out, "Time: %.3f ms\n", float64(time.Since(start).Microseconds())/1000.0)
 			}
 		}
 
